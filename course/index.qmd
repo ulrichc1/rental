@@ -41,3 +41,11 @@ Résultat attendu : `checkpoint/03-inter-services`
 
 Point de départ : `checkpoint/03-inter-services`  
 Résultat attendu : `checkpoint/04-persistence`
+
+## Module 05 — Kind et tests de bout en bout
+
+- [Présentation : tester dans un cluster jetable](slides/05-kind-e2e.qmd)
+- [TP 05 : déployer et éprouver le système](labs/tp05.qmd)
+
+Point de départ : `checkpoint/04-persistence`  
+Résultat attendu : `checkpoint/05-kind`

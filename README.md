@@ -1,8 +1,9 @@
-# Rental DevOps — checkpoint 04
+# Rental DevOps — checkpoint 05
 
 Ce monorepo est le socle d'une formation DevOps pratique destinée à des
-étudiants de master. Le checkpoint 04 stocke l'état du service Java dans
-PostgreSQL, avec des migrations versionnées. Il conserve la communication HTTP
+étudiants de master. Le checkpoint 05 déploie le système dans un cluster Kind
+et le teste de bout en bout. Il conserve la persistance PostgreSQL (checkpoint
+04), la communication HTTP
 entre les services Java et Python (checkpoint 03) et les garanties de supply chain
 du checkpoint 02.
 
@@ -73,13 +74,14 @@ Pour diagnostiquer une étape séparément, utiliser `test`, `lint`,
 
 ## Intégration continue
 
-Chaque pull request vers `main` déclenche neuf contrôles lisibles :
+Chaque pull request vers `main` déclenche dix contrôles lisibles :
 
 - tests, qualité et construction de l'image pour le service Java ;
 - tests, qualité et construction de l'image pour le service Python ;
 - détection de secrets sur l'historique Git ;
 - revue des dépendances ajoutées ou mises à jour ;
-- intégration des deux services dans Docker Compose.
+- intégration des deux services dans Docker Compose ;
+- tests de bout en bout dans un cluster Kind.
 
 Les rapports de tests et de qualité sont conservés sept jours comme artefacts
 GitHub Actions. Sur `main`, chaque image est publiée par digest dans GHCR, signée
@@ -112,6 +114,17 @@ Arrêt :
 python scripts/course.py compose-down
 ```
 
+## Exécution avec Kind
+
+Nécessite `kubectl` et Kind 0.33.
+
+```bash
+python scripts/course.py kind-test
+```
+
+Pour garder le cluster et l'explorer : `kind-deploy`, puis `e2e`, puis
+`kind-down`.
+
 ## Organisation
 
 ```text
@@ -119,9 +132,9 @@ apps/                 Services applicatifs
 archive/              Notes historiques conservées
 course/               Présentation Quarto et travaux pratiques
 docs/                 État de référence et checkpoints
-infra/                Future infrastructure de test
+infra/                Cluster Kind et manifestes Kubernetes
 scripts/              Commandes portables du cours
-tests/                Tests d'intégration du graphe de services
+tests/                Tests d'intégration et de bout en bout
 .github/workflows/     Pipelines CI par service et sécurité du dépôt
 ```
 
@@ -136,19 +149,19 @@ python scripts/course.py compose-test
 - aucune sauvegarde de la base ni migration sans interruption ;
 - mot de passe de développement par défaut, valable en local uniquement ;
 - aucune nouvelle tentative ni coupe-circuit sur l'appel inter-services ;
-- aucun test E2E dans un environnement éphémère ;
-- aucun manifeste Kubernetes ou cluster Kind ;
+- cluster de test à un seul nœud, sans Ingress ni NetworkPolicy ;
+- aucun déploiement vers un environnement distant ;
 - dépendances transitives applicatives non verrouillées par hash ;
 - aucune vérification de signature à l'admission Kubernetes.
 
-Voir [la fiche du checkpoint](docs/CHECKPOINT-04.md), le
-[support de cours](course/slides/04-persistence.qmd) et le
-[TP 04](course/labs/tp04.qmd).
+Voir [la fiche du checkpoint](docs/CHECKPOINT-05.md), le
+[support de cours](course/slides/05-kind-e2e.qmd) et le
+[TP 05](course/labs/tp05.qmd).
 
 Le point de départ étudiant reste disponible sous le tag
 `checkpoint/00-starter`. Les étapes validées sont publiées sous
 `checkpoint/01-ci`, `checkpoint/02-supply-chain`, `checkpoint/03-inter-services`. Le tag
-`checkpoint/04-persistence` sera créé après validation de ce checkpoint.
+`checkpoint/05-kind` sera créé après validation des checkpoints 04 et 05.
 
 L'état historique antérieur à la refonte reste disponible sous le tag
 `legacy/v1-microservices`.

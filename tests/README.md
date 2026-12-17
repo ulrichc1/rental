@@ -1,5 +1,5 @@
 # Tests système
 
 Les tests présents dans `apps/` couvrent actuellement les composants isolés.
-Ce répertoire accueillera les futurs tests de contrat, d'intégration, smoke et
-E2E portant sur le système assemblé.
+Ce répertoire porte les tests du système assemblé : `integration/` contre les
+services démarrés, `e2e/` contre le déploiement Kind.
