@@ -1,54 +1,63 @@
 package com.example.rental.service;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.example.rental.entity.Car;
+import com.example.rental.repository.CarRepository;
 
 @Service
 public class RentalService {
 
-    private List<Car> cars = new ArrayList<>();
+    private final CarRepository carRepository;
 
-    public RentalService() {
-        // Initialize with some sample cars
-        cars.add(new Car("ABC123", "Toyota", "economy"));
-        cars.add(new Car("XYZ789", "Honda", "standard"));
-        cars.add(new Car("DEF456", "BMW", "premium"));
+    public RentalService(CarRepository carRepository) {
+        this.carRepository = carRepository;
     }
 
+    @Transactional(readOnly = true)
     public List<Car> getAllCars() {
-        return new ArrayList<>(cars);
+        return carRepository.findAllByOrderByPlateAsc();
     }
 
+    @Transactional(readOnly = true)
     public Optional<Car> getCarByPlate(String plate) {
-        return cars.stream()
-                .filter(car -> car.getPlate().equals(plate))
-                .findFirst();
+        return carRepository.findById(plate);
     }
 
+    @Transactional
     public void addCar(Car car) {
-        cars.add(car);
+        carRepository.save(car);
     }
 
     public boolean rentCar(String plate) {
-        Optional<Car> car = getCarByPlate(plate);
-        if (car.isPresent() && !car.get().isRented()) {
-            car.get().setRented(true);
-            return true;
-        }
-        return false;
+        return changeRentedState(plate, false, true);
     }
 
     public boolean returnCar(String plate) {
-        Optional<Car> car = getCarByPlate(plate);
-        if (car.isPresent() && car.get().isRented()) {
-            car.get().setRented(false);
-            return true;
+        return changeRentedState(plate, true, false);
+    }
+
+    /**
+     * Moves a car from one rented state to the other. The read and the write are separate
+     * transactions on purpose: a concurrent update of the same car is caught by the version
+     * column when saving and reported as a refused change.
+     */
+    private boolean changeRentedState(String plate, boolean expected, boolean target) {
+        Optional<Car> car = carRepository.findById(plate);
+        if (car.isEmpty() || car.get().isRented() != expected) {
+            return false;
         }
-        return false;
+        car.get().setRented(target);
+        try {
+            carRepository.save(car.get());
+        } catch (OptimisticLockingFailureException conflict) {
+            return false;
+        }
+        return true;
     }
 }

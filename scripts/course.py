@@ -11,14 +11,17 @@ import shutil
 import subprocess
 import sys
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 CAR_SERVICE = ROOT / "apps" / "car-rental-service"
 PRICING_SERVICE = ROOT / "apps" / "pricing-service"
 WORKFLOWS = ROOT / ".github" / "workflows"
+CAR_RENTAL_URL = os.environ.get("CAR_RENTAL_URL", "http://localhost:8080")
+PRICING_URL = os.environ.get("PRICING_URL", "http://localhost:8000")
 
 ACTION_SHA = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}(?:\s|$)")
@@ -92,9 +95,7 @@ def supply_chain_policy() -> None:
             reference = stripped.removeprefix("uses:").split("#", maxsplit=1)[0].strip()
             if reference.startswith("./"):
                 continue
-            if "@" not in reference or not ACTION_SHA.fullmatch(
-                reference.rsplit("@", 1)[1]
-            ):
+            if "@" not in reference or not ACTION_SHA.fullmatch(reference.rsplit("@", 1)[1]):
                 errors.append(
                     f"{workflow.relative_to(ROOT)}:{line_number}: action not pinned to a SHA"
                 )
@@ -103,12 +104,20 @@ def supply_chain_policy() -> None:
         for line_number, line in enumerate(
             dockerfile.read_text(encoding="utf-8").splitlines(), start=1
         ):
-            if line.strip().upper().startswith("FROM ") and not IMAGE_DIGEST.search(
-                line
-            ):
+            if line.strip().upper().startswith("FROM ") and not IMAGE_DIGEST.search(line):
                 errors.append(
                     f"{dockerfile.relative_to(ROOT)}:{line_number}: "
                     "base image not pinned to a digest"
+                )
+
+    compose_file = ROOT / "docker-compose.yml"
+    if compose_file.exists():
+        for line_number, line in enumerate(
+            compose_file.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if line.strip().startswith("image:") and not IMAGE_DIGEST.search(line):
+                errors.append(
+                    f"{compose_file.relative_to(ROOT)}:{line_number}: image not pinned to a digest"
                 )
 
     if errors:
@@ -145,7 +154,7 @@ def wait_for(url: str, *, timeout_seconds: int = 45) -> None:
         # A process can accept a TCP connection just before its HTTP server is
         # ready and reset that connection while it finishes starting. Treat
         # every transport-level OS error as transient until the deadline.
-        except OSError as error:
+        except (OSError, HTTPException) as error:
             last_error = error
         time.sleep(1)
 
@@ -153,13 +162,11 @@ def wait_for(url: str, *, timeout_seconds: int = 45) -> None:
 
 
 def smoke() -> None:
-    wait_for("http://localhost:8080/health")
-    wait_for("http://localhost:8080/cars")
-    wait_for("http://localhost:8000/health")
+    wait_for(f"{CAR_RENTAL_URL}/health")
+    wait_for(f"{CAR_RENTAL_URL}/cars")
+    wait_for(f"{PRICING_URL}/health")
 
-    with urlopen(
-        "http://localhost:8080/cars/ABC123/quote?days=3", timeout=5
-    ) as response:
+    with urlopen(f"{CAR_RENTAL_URL}/cars/ABC123/quote?days=3", timeout=5) as response:
         quote = json.load(response)
     if quote.get("total") != 120.0 or quote.get("currency") != "EUR":
         raise RuntimeError(f"Unexpected inter-service response: {quote}")
@@ -173,7 +180,7 @@ def integration() -> None:
 
 def degraded() -> None:
     try:
-        urlopen("http://localhost:8080/cars/ABC123/quote?days=3", timeout=8)
+        urlopen(f"{CAR_RENTAL_URL}/cars/ABC123/quote?days=3", timeout=8)
     except HTTPError as error:
         if error.code == 503:
             print("OK pricing failure mapped to HTTP 503")
@@ -193,6 +200,32 @@ def compose_test() -> None:
         degraded()
     finally:
         compose_down()
+
+
+def persistence_check() -> None:
+    """Rent a car, restart the Java container, and check the state survived."""
+    require_command("docker")
+    plate_url = f"{CAR_RENTAL_URL}/cars/XYZ789"
+    wait_for(f"{CAR_RENTAL_URL}/health")
+
+    def call(method: str, url: str, body: bytes | None = None) -> dict | str:
+        request = Request(
+            url, data=body, headers={"Content-Type": "application/json"}, method=method
+        )
+        with urlopen(request, timeout=5) as response:
+            raw = response.read().decode()
+        return json.loads(raw) if raw.startswith("{") else raw
+
+    call("PUT", f"{plate_url}?rent=true", b"{}")
+    try:
+        run(["docker", "compose", "restart", "car-rental-service"])
+        wait_for(f"{CAR_RENTAL_URL}/health")
+        car = call("GET", plate_url)
+        if not isinstance(car, dict) or car.get("rented") is not True:
+            raise RuntimeError(f"Rented state lost after restart: {car}")
+        print("OK rented state survived a restart of car-rental-service")
+    finally:
+        call("PUT", f"{plate_url}?rent=false", b"{}")
 
 
 def require_command(command: str) -> None:
@@ -239,6 +272,7 @@ def main() -> int:
             "degraded",
             "integration",
             "smoke",
+            "persistence-check",
         ],
     )
     args = parser.parse_args()
@@ -259,6 +293,7 @@ def main() -> int:
         "degraded": degraded,
         "integration": integration,
         "smoke": smoke,
+        "persistence-check": persistence_check,
     }
 
     try:

@@ -2,26 +2,44 @@ package com.example.rental.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.example.rental.entity.Car;
+import com.example.rental.support.PostgresContainerConfig;
 
 /**
- * Tests for RentalService Business Logic
- * Tests the service layer without mocking (unit tests with real objects)
+ * Tests for RentalService business logic, run against a real PostgreSQL so that
+ * persistence, migrations and concurrency are part of what is verified.
  */
-@DisplayName("RentalService Unit Tests")
+@SpringBootTest
+@Import(PostgresContainerConfig.class)
+@DisplayName("RentalService against a real PostgreSQL")
 class RentalServiceTest {
 
+    @Autowired
     private RentalService rentalService;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {
-        rentalService = new RentalService();
+        jdbc.update("DELETE FROM cars WHERE plate NOT IN ('ABC123', 'XYZ789', 'DEF456')");
+        jdbc.update("UPDATE cars SET rented = FALSE, version = 0");
     }
 
     // ============ getAllCars() ============
@@ -186,5 +204,45 @@ class RentalServiceTest {
         // Verify states
         assertFalse(rentalService.getCarByPlate("ABC123").get().isRented());
         assertTrue(rentalService.getCarByPlate("XYZ789").get().isRented());
+    }
+
+    // ============ Persistence and concurrency ============
+
+    @Test
+    @DisplayName("A rented state is stored in the database, not in the application")
+    void testRentedStateIsPersisted() {
+        rentalService.rentCar("ABC123");
+
+        Boolean rented = jdbc.queryForObject("SELECT rented FROM cars WHERE plate = 'ABC123'", Boolean.class);
+        assertEquals(Boolean.TRUE, rented);
+    }
+
+    @Test
+    @DisplayName("Two simultaneous rentals of the same car: exactly one succeeds")
+    void testConcurrentRentalsHaveOneWinner() throws Exception {
+        int contenders = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(contenders);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Boolean>> results = new java.util.ArrayList<>();
+            for (int i = 0; i < contenders; i++) {
+                Callable<Boolean> attempt = () -> {
+                    start.await();
+                    return rentalService.rentCar("DEF456");
+                };
+                results.add(pool.submit(attempt));
+            }
+            start.countDown();
+
+            int winners = 0;
+            for (Future<Boolean> result : results) {
+                if (result.get()) {
+                    winners++;
+                }
+            }
+            assertEquals(1, winners);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

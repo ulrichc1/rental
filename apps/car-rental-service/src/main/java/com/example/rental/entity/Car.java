@@ -1,11 +1,24 @@
 package com.example.rental.entity;
 
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+
+@Entity
+@Table(name = "cars")
 public class Car {
 
+    @Id
+    @Column(length = 16)
     private String plate;
     private String brand;
     private String category;
     private boolean rented;
+
+    @Version
+    private long version;
 
     public Car() {}
 

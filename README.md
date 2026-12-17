@@ -1,15 +1,18 @@
-# Rental DevOps — checkpoint 03
+# Rental DevOps — checkpoint 04
 
 Ce monorepo est le socle d'une formation DevOps pratique destinée à des
-étudiants de master. Le checkpoint 03 conserve les garanties de supply chain et
-ajoute une communication HTTP vérifiée entre les services Java et Python.
+étudiants de master. Le checkpoint 04 stocke l'état du service Java dans
+PostgreSQL, avec des migrations versionnées. Il conserve la communication HTTP
+entre les services Java et Python (checkpoint 03) et les garanties de supply chain
+du checkpoint 02.
 
 ## Architecture actuelle
 
 | Service | Technologie | Port | Responsabilité |
 |---|---|---:|---|
-| `car-rental-service` | Java 17, Spring Boot, Gradle | 8080 | Gestion en mémoire et agrégation des devis |
-| `pricing-service` | Python 3.12, FastAPI | 8000 | Calcul des tarifs appelé par le service Java |
+| `car-rental-service` | Java 17, Spring Boot, Gradle | 8080 | Gestion des voitures et locations, persistées dans PostgreSQL |
+| `postgres` | PostgreSQL 16 | 5432 (interne) | Base du service Java, volume `postgres-data` |
+| `pricing-service` | Python 3.12, FastAPI | 8000 | Calcul autonome des tarifs |
 
 Les deux services partagent un réseau Docker. Le service Java résout
 `pricing-service` par le DNS Compose et lui demande les devis.
@@ -18,6 +21,7 @@ Les deux services partagent un réseau Docker. Le service Java résout
 
 - Git ;
 - JDK 17 ou supérieur ;
+- Docker démarré, y compris pour les tests Java (Testcontainers) ;
 - Python 3.12 ou une version compatible ;
 - Docker avec Docker Compose.
 
@@ -88,6 +92,7 @@ terminer.
 ```bash
 python scripts/course.py compose-up
 python scripts/course.py integration
+python scripts/course.py persistence-check
 ```
 
 Endpoints utiles :
@@ -128,21 +133,22 @@ python scripts/course.py compose-test
 
 ## Limites intentionnelles du checkpoint
 
-- stockage Java uniquement en mémoire ;
-- aucune base PostgreSQL ni migration ;
-- aucun volume applicatif ;
+- aucune sauvegarde de la base ni migration sans interruption ;
+- mot de passe de développement par défaut, valable en local uniquement ;
+- aucune nouvelle tentative ni coupe-circuit sur l'appel inter-services ;
+- aucun test E2E dans un environnement éphémère ;
 - aucun manifeste Kubernetes ou cluster Kind ;
 - dépendances transitives applicatives non verrouillées par hash ;
 - aucune vérification de signature à l'admission Kubernetes.
 
-Voir [la fiche du checkpoint](docs/CHECKPOINT-03.md), le
-[support de cours](course/slides/03-inter-services.qmd) et le
-[TP 03](course/labs/tp03.qmd).
+Voir [la fiche du checkpoint](docs/CHECKPOINT-04.md), le
+[support de cours](course/slides/04-persistence.qmd) et le
+[TP 04](course/labs/tp04.qmd).
 
 Le point de départ étudiant reste disponible sous le tag
-`checkpoint/00-starter`. Les deux premières étapes validées sont publiées sous
-`checkpoint/01-ci` et `checkpoint/02-supply-chain`. Le tag
-`checkpoint/03-inter-services` sera créé après validation de ce checkpoint.
+`checkpoint/00-starter`. Les étapes validées sont publiées sous
+`checkpoint/01-ci`, `checkpoint/02-supply-chain`, `checkpoint/03-inter-services`. Le tag
+`checkpoint/04-persistence` sera créé après validation de ce checkpoint.
 
 L'état historique antérieur à la refonte reste disponible sous le tag
 `legacy/v1-microservices`.

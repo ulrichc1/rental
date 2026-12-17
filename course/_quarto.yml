@@ -20,6 +20,10 @@ website:
         text: Cours 03
       - href: labs/tp03.qmd
         text: TP 03
+      - href: slides/04-persistence.qmd
+        text: Cours 04
+      - href: labs/tp04.qmd
+        text: TP 04
       - text: Corrigés
         menu:
           - href: solutions/checkpoint-02.qmd

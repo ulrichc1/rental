@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-BASE_URL = "http://localhost:8080"
+BASE_URL = os.environ.get("CAR_RENTAL_URL", "http://localhost:8080")
 
 
 class InterServiceTest(unittest.TestCase):

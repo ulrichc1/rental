@@ -1,0 +1,191 @@
+---
+title: "TP 04 — persister l'état et migrer le schéma"
+subtitle: "Durée indicative : 4 heures"
+toc: true
+toc-depth: 3
+number-sections: true
+---
+
+## Situation
+
+L'agence a loué une voiture, puis le conteneur a été redéployé : la voiture
+est redevenue libre. L'état du service vit dans sa mémoire.
+
+Votre mission : le déplacer dans PostgreSQL, faire évoluer le schéma de façon
+traçable, et prouver que l'état survit à un redémarrage.
+
+Vous partez du tag `checkpoint/03-inter-services`. Le tag
+`checkpoint/04-persistence` sert de corrigé après le TP. **Docker doit être
+démarré** : les tests Java lancent une vraie base.
+
+## Parcours Git du TP
+
+| Rôle | Référence Git |
+|---|---|
+| Point de départ | `checkpoint/03-inter-services` |
+| Branche de travail | `tp/04-persistence` |
+| Résultat de référence | `checkpoint/04-persistence` |
+
+Ne continuez pas depuis votre branche du TP 03. Le TP 05 repartira de
+`checkpoint/04-persistence`.
+
+## Livrables
+
+Votre pull request contient :
+
+- deux migrations Flyway et un mapping JPA validé par Hibernate ;
+- une protection contre les locations simultanées ;
+- des tests Java exécutés contre PostgreSQL ;
+- une base dans Compose, avec volume, `healthcheck` et secret hors Git ;
+- une preuve de persistance ;
+- un compte rendu d'un conflit de migration.
+
+## 0. Préparer la branche — 15 min
+
+```bash
+git fetch --tags
+git switch --create tp/04-persistence checkpoint/03-inter-services
+python scripts/course.py verify
+```
+
+Repérez où l'état est stocké dans `RentalService`. Notez ce qui se passe quand
+deux requêtes louent la même voiture.
+
+## 1. Observer la perte d'état — 15 min
+
+```bash
+python scripts/course.py compose-up
+curl -X PUT "localhost:8080/cars/ABC123?rent=true" \
+  -H 'Content-Type: application/json' -d '{}'
+docker compose restart car-rental-service
+curl localhost:8080/cars/ABC123
+```
+
+Que vaut `rented` après le redémarrage ? Gardez la sortie pour votre PR.
+
+## 2. Écrire les migrations — 40 min
+
+Dans `src/main/resources/db/migration/` :
+
+- `V1__create_cars.sql` : table `cars` (`plate` en clé primaire, `brand`,
+  `category`, `rented`, `version`) ;
+- une contrainte `CHECK` limitant `category` aux catégories du service de tarification ;
+- `V2__seed_sample_cars.sql` : les trois voitures initiales.
+
+Ajoutez les dépendances `flyway-core`, `flyway-database-postgresql` et le
+pilote PostgreSQL.
+
+Expliquez dans votre PR pourquoi le jeu de données initial est une migration et
+non du code Java.
+
+## 3. Mapper l'entité — 30 min
+
+Annotez `Car` (`@Entity`, `@Id`, `@Version`) et créez `CarRepository`.
+Configurez :
+
+```properties
+spring.jpa.hibernate.ddl-auto=validate
+spring.jpa.open-in-view=false
+```
+
+Les paramètres de connexion se lisent dans l'environnement, avec un défaut local.
+
+Remplacez la liste en mémoire de `RentalService` par le dépôt. Les
+tests existants du contrôleur ne doivent pas changer.
+
+## 4. Protéger la location — 30 min
+
+Faites échouer proprement une location concurrente : la méthode renvoie `false`
+quand la version a changé entre la lecture et l'écriture.
+
+Expliquez pourquoi la lecture et l'écriture sont ici deux transactions
+distinctes, et ce que le verrou optimiste évite par rapport à un verrou tenu
+pendant toute l'opération.
+
+## 5. Tester contre PostgreSQL — 50 min
+
+Ajoutez Testcontainers. Écrivez une configuration de test qui démarre **une**
+base partagée par toutes les classes, avec une image épinglée par digest.
+
+Écrivez ensuite :
+
+1. un test de dépôt : les trois voitures semées sont présentes et l'historique
+   Flyway est enregistré ;
+2. un test qui prouve que la base refuse la catégorie `utility` ;
+3. un test d'écriture périmée (modifier `version` directement en SQL) ;
+4. un test de service : 8 threads louent la **même** voiture, un seul gagne.
+
+```bash
+python scripts/course.py test-java
+```
+
+Adaptez les tests qui utilisaient `new RentalService()`.
+
+## 6. Ajouter la base à Compose — 35 min
+
+- service `postgres` avec image épinglée par digest, volume nommé et
+  `healthcheck` basé sur `pg_isready` ;
+- service Java dépendant de la **santé** de la base ;
+- mot de passe lu dans l'environnement (défaut de développement documenté) ;
+- fichier `.env.example`, et `.env` ignoré par Git ;
+- ports publiés sur `127.0.0.1` seulement.
+
+Étendez `supply-chain-policy` pour exiger un digest sur chaque `image:` de
+Compose, puis vérifiez que la commande échoue si vous le retirez.
+
+## 7. Prouver la persistance — 25 min
+
+Ajoutez la commande `persistence-check` à `course.py` : louer, redémarrer le
+conteneur Java, relire, puis remettre la voiture en état.
+
+Complétez avec trois expériences et consignez le résultat de chacune :
+
+| Commande | État conservé ? |
+|---|---|
+| `docker compose restart car-rental-service` | ? |
+| `docker compose down` puis `up` | ? |
+| `docker compose down -v` puis `up` | ? |
+
+## 8. Provoquer un conflit de migration — 20 min
+
+Dans une branche jetable, après avoir démarré le système, modifiez
+`V1__create_cars.sql` (un simple commentaire suffit), reconstruisez et relancez.
+
+1. Quel message obtenez-vous, et à quelle étape l'application s'arrête-t-elle ?
+2. Comment corriger sans perdre les données ?
+3. Quelle règle d'équipe en déduisez-vous pour les fichiers de migration ?
+
+## 9. Suivre l'image de base — 10 min
+
+Ajoutez à Dependabot l'écosystème `docker` pour la racine (Compose), en excluant
+les versions majeures de PostgreSQL. Justifiez cette exclusion : que se
+passe-t-il si une image de base change de version majeure sur un volume existant ?
+
+## Critères d'acceptation
+
+| Critère | Points |
+|---|---:|
+| Migrations claires, schéma validé par l'application | 4 |
+| Tests contre PostgreSQL, dont contrainte et concurrence | 5 |
+| Compose : volume, santé, ordre de démarrage | 3 |
+| Secret hors Git, ports restreints | 2 |
+| Persistance prouvée, trois expériences analysées | 3 |
+| Conflit de migration compris | 2 |
+| Politique de digest étendue à Compose | 1 |
+
+Validation locale :
+
+```bash
+python scripts/course.py verify
+python scripts/course.py compose-up
+python scripts/course.py smoke
+python scripts/course.py persistence-check
+```
+
+## Pour aller plus loin
+
+1. Écrivez `V3` qui ajoute une colonne `mileage NOT NULL` à une table déjà
+   remplie. Que doit contenir la migration pour qu'elle réussisse ?
+2. Décrivez une migration « expand/contract » pour renommer `brand`.
+3. Ajoutez une sauvegarde `pg_dump`, puis **restaurez-la** dans une base vide.
+4. Comparez ce choix à H2 : quelle erreur aurait été invisible en test ?

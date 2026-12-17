@@ -1,0 +1,236 @@
+---
+title: "Checkpoint 04"
+subtitle: "Faire survivre l'état : base de données et migrations"
+author: "Rental DevOps — Master informatique"
+format:
+  revealjs:
+    theme: [default, ../theme.scss]
+    slide-number: c/t
+    transition: fade
+    background-transition: fade
+    width: 1280
+    height: 720
+    margin: 0.08
+    center: false
+    navigation-mode: linear
+    chalkboard: false
+    footer: "Rental DevOps · Persistance"
+---
+
+## Objectifs du module
+
+À l'issue du TP, vous saurez :
+
+- distinguer l'état d'un processus de l'état d'un système ;
+- décrire un schéma par des migrations versionnées ;
+- tester contre une vraie base plutôt que contre une simulation ;
+- expliquer ce qu'un conteneur, un volume et un redémarrage conservent ;
+- gérer un secret de développement sans le versionner.
+
+## Point de départ : un état qui s'évapore
+
+```java
+private List<Car> cars = new ArrayList<>();
+```
+
+Louer une voiture modifie un objet en mémoire. Redémarrer le conteneur, c'est
+**rendre toutes les voitures**.
+
+Deux instances du service ne se voient pas : chacune a *son* parc.
+
+## Le processus est jetable
+
+Un conteneur peut être arrêté, remplacé ou déplacé à tout moment.
+
+| Ce qui est jetable | Ce qui doit durer |
+|---|---|
+| processus, conteneur, mémoire | données métier |
+| image (reconstruisible) | schéma et historique de ses évolutions |
+
+La persistance est une **propriété du système**, pas du code Java.
+
+## La nouvelle architecture
+
+```mermaid
+flowchart LR
+    C[Client] --> J[car-rental-service]
+    J -->|"POST /quotes"| P[pricing-service]
+    J -->|"JDBC"| D[("PostgreSQL<br/>volume postgres-data")]
+```
+
+Le service de tarification reste sans état : il n'a pas besoin de base.
+
+## Un schéma qui évolue : les migrations
+
+```text
+src/main/resources/db/migration/
+├── V1__create_cars.sql
+└── V2__seed_sample_cars.sql
+```
+
+- chaque fichier est appliqué **une fois**, dans l'ordre ;
+- l'historique est stocké dans la base (`flyway_schema_history`) ;
+- le schéma devient un artefact versionné avec le code.
+
+## Pourquoi pas `ddl-auto=update` ?
+
+| Question | `update` | Migrations |
+|---|---|---|
+| Que contient la production ? | on espère | on le lit dans Git |
+| Peut-on relire un changement ? | non | oui, en revue |
+| Peut-on le rejouer ailleurs ? | pas fidèlement | oui |
+| Qui décide d'un renommage ? | Hibernate | vous |
+
+Ici, `ddl-auto=validate` : l'application **refuse de démarrer** si le schéma ne
+correspond pas à ses entités.
+
+## Une migration appliquée est gravée
+
+Flyway enregistre une somme de contrôle de chaque fichier.
+
+```text
+Migration checksum mismatch for migration version 1
+-> Applied to database : 1234567
+-> Resolved locally    : 7654321
+```
+
+Pour corriger, on **ajoute** `V3`, on ne réécrit pas `V1`.
+
+C'est une protection : elle empêche deux environnements d'avoir « le même »
+schéma avec des contenus différents.
+
+## Le schéma protège aussi les données
+
+```sql
+category VARCHAR(16) NOT NULL
+    CHECK (category IN ('economy', 'standard', 'premium'))
+```
+
+Le service de tarification refuse une catégorie inconnue. La base **aussi**.
+
+Une règle vérifiée à un seul endroit sera contournée tôt ou tard par un autre
+chemin d'écriture.
+
+## Deux locations simultanées
+
+Deux clients louent la même voiture libre au même instant.
+
+```text
+A lit  : rented = false
+B lit  : rented = false
+A écrit: rented = true
+B écrit: rented = true   <- B croit avoir réussi
+```
+
+Sans protection, **les deux** réussissent.
+
+## Le verrou optimiste
+
+```sql
+version BIGINT NOT NULL DEFAULT 0
+```
+
+```text
+UPDATE cars SET rented = true, version = 1
+ WHERE plate = 'ABC123' AND version = 0
+```
+
+Si la version a changé, l'écriture de B touche **zéro ligne** : elle est refusée.
+Aucun verrou n'est tenu pendant que l'utilisateur réfléchit.
+
+## Tester contre la vraie base
+
+| Option | Avantage | Risque |
+|---|---|---|
+| Base en mémoire (H2) | rapide, sans Docker | dialecte, contraintes et types différents |
+| **PostgreSQL en conteneur** | même moteur qu'en production | demande Docker |
+
+Les tests de ce module démarrent PostgreSQL avec **Testcontainers** : migrations,
+contrainte de catégorie et concurrence sont testées sur le vrai moteur.
+
+L'image de test est épinglée par digest, comme celle de Compose.
+
+## Ce que fait un volume
+
+```yaml
+postgres:
+  volumes:
+    - postgres-data:/var/lib/postgresql/data
+```
+
+| Commande | Conteneurs | Données |
+|---|---|---|
+| `docker compose restart` | redémarrés | **conservées** |
+| `docker compose down` | supprimés | **conservées** |
+| `docker compose down -v` | supprimés | **supprimées** |
+
+Le volume survit au conteneur : c'est son rôle.
+
+## Démarrer dans le bon ordre
+
+```yaml
+car-rental-service:
+  depends_on:
+    postgres:
+      condition: service_healthy
+```
+
+```yaml
+healthcheck:
+  test: ["CMD-SHELL", "pg_isready -U rental -d rental"]
+```
+
+Une base qui *tourne* n'est pas une base qui *accepte des connexions*.
+
+## Le secret de développement
+
+```yaml
+POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rental-dev-only}
+```
+
+- le défaut est assumé **local** ; il n'a aucune valeur ailleurs ;
+- `.env` le surcharge et reste hors de Git (`.gitignore`) ;
+- `.env.example` documente les variables sans aucun vrai secret ;
+- les ports ne sont publiés que sur `127.0.0.1`.
+
+Dans un cluster, ce rôle sera tenu par un objet `Secret`, pas par un fichier.
+
+## Vérifier la survie de l'état
+
+```bash
+python scripts/course.py persistence-check
+```
+
+1. louer une voiture ;
+2. redémarrer le conteneur Java ;
+3. relire la voiture : elle est **toujours louée**.
+
+Un test qui ne redémarre jamais le processus ne prouve rien sur la persistance.
+
+## TP 04 — contrat de sortie
+
+À partir de `checkpoint/03-inter-services` :
+
+- écrire les migrations et le mapping JPA ;
+- protéger la location contre les écritures concurrentes ;
+- tester contre PostgreSQL ;
+- ajouter la base, son volume et son `healthcheck` à Compose ;
+- prouver la persistance, puis provoquer un conflit de migration.
+
+Résultat de référence : `checkpoint/04-persistence`.
+
+## Limites du checkpoint
+
+Pas de sauvegarde ni de restauration. Pas de migration sans interruption. Le mot
+de passe par défaut n'est valable qu'en local.
+
+Le prochain module déploie le système dans un cluster Kubernetes local (Kind) et
+le teste de bout en bout.
+
+## Références
+
+- Flyway Documentation, Migrations et checksums
+- Testcontainers, PostgreSQL module
+- PostgreSQL Documentation, Concurrency Control
+- Docker Docs, Volumes et Compose `healthcheck`
+- The Twelve-Factor App, Config
