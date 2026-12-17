@@ -1,5 +1,7 @@
 # Infrastructure pédagogique
 
-Le système local utilise actuellement le fichier `docker-compose.yml` placé à
-la racine. Les configurations Kind et Kubernetes seront ajoutées lors du
-checkpoint consacré aux environnements de test éphémères.
+- `docker-compose.yml` (racine) : système local sur un poste ;
+- `kind/cluster.yaml` : cluster Kubernetes jetable ;
+- `k8s/` : manifestes Kustomize déployés dans ce cluster.
+
+Voir [la fiche du checkpoint 05](../docs/CHECKPOINT-05.md).

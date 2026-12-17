@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,16 @@ PRICING_SERVICE = ROOT / "apps" / "pricing-service"
 WORKFLOWS = ROOT / ".github" / "workflows"
 CAR_RENTAL_URL = os.environ.get("CAR_RENTAL_URL", "http://localhost:8080")
 PRICING_URL = os.environ.get("PRICING_URL", "http://localhost:8000")
+
+KIND_CLUSTER = "rental-e2e"
+KIND_CONFIG = ROOT / "infra" / "kind" / "cluster.yaml"
+K8S_DIR = ROOT / "infra" / "k8s"
+# Every call names its context so that no other cluster can be targeted by mistake.
+KUBECTL = ["kubectl", "--context", f"kind-{KIND_CLUSTER}", "--namespace", "rental"]
+LOCAL_IMAGES = {
+    "rental/car-rental-service:e2e": CAR_SERVICE,
+    "rental/pricing-service:e2e": PRICING_SERVICE,
+}
 
 ACTION_SHA = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}(?:\s|$)")
@@ -118,6 +129,19 @@ def supply_chain_policy() -> None:
             if line.strip().startswith("image:") and not IMAGE_DIGEST.search(line):
                 errors.append(
                     f"{compose_file.relative_to(ROOT)}:{line_number}: image not pinned to a digest"
+                )
+
+    for manifest in [KIND_CONFIG, *sorted(K8S_DIR.glob("*.yaml"))]:
+        if not manifest.exists():
+            continue
+        for line_number, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip().removeprefix("- ")
+            if not stripped.startswith("image:"):
+                continue
+            image = stripped.removeprefix("image:").strip()
+            if image not in LOCAL_IMAGES and not IMAGE_DIGEST.search(image):
+                errors.append(
+                    f"{manifest.relative_to(ROOT)}:{line_number}: image not pinned to a digest"
                 )
 
     if errors:
@@ -228,6 +252,88 @@ def persistence_check() -> None:
         call("PUT", f"{plate_url}?rent=false", b"{}")
 
 
+def kind_up() -> None:
+    for command in ("docker", "kind", "kubectl"):
+        require_command(command)
+    clusters = subprocess.run(
+        ["kind", "get", "clusters"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    if KIND_CLUSTER not in clusters:
+        run(["kind", "create", "cluster", "--name", KIND_CLUSTER, "--config", str(KIND_CONFIG)])
+
+
+def ensure_database_secret() -> None:
+    """Create a random database password once; it is never written to the repository."""
+    run([*KUBECTL, "apply", "-f", str(K8S_DIR / "namespace.yaml")])
+    found = subprocess.run([*KUBECTL, "get", "secret", "rental-db"], capture_output=True)
+    if found.returncode == 0:
+        return
+    print("+ kubectl create secret generic rental-db", flush=True)
+    subprocess.run(
+        [*KUBECTL, "create", "secret", "generic", "rental-db", "--from-env-file=/dev/stdin"],
+        input=f"password={secrets.token_urlsafe(24)}\n",
+        text=True,
+        check=True,
+    )
+
+
+def kind_deploy() -> None:
+    kind_up()
+    for image, context in LOCAL_IMAGES.items():
+        run(["docker", "build", "--tag", image, str(context)])
+        run(["kind", "load", "docker-image", image, "--name", KIND_CLUSTER])
+    ensure_database_secret()
+    run([*KUBECTL, "apply", "--kustomize", str(K8S_DIR)])
+    # The image tag never changes, so pods must be replaced to pick up a rebuild.
+    run(
+        [
+            *KUBECTL,
+            "rollout",
+            "restart",
+            "deployment/car-rental-service",
+            "deployment/pricing-service",
+        ]
+    )
+    for workload in (
+        "statefulset/postgres",
+        "deployment/pricing-service",
+        "deployment/car-rental-service",
+    ):
+        run([*KUBECTL, "rollout", "status", workload, "--timeout=300s"])
+
+
+def e2e() -> None:
+    run([sys.executable, "tests/e2e/test_kind.py"])
+
+
+def kind_diagnostics() -> None:
+    """Best effort: print what is needed to understand a failed deployment."""
+    for arguments in (
+        ["get", "pods", "-o", "wide"],
+        ["get", "events", "--sort-by=.lastTimestamp"],
+        ["logs", "deployment/car-rental-service", "--tail=80"],
+        ["logs", "deployment/pricing-service", "--tail=40"],
+        ["logs", "statefulset/postgres", "--tail=40"],
+    ):
+        subprocess.run([*KUBECTL, *arguments], check=False)
+
+
+def kind_down() -> None:
+    require_command("kind")
+    run(["kind", "delete", "cluster", "--name", KIND_CLUSTER])
+
+
+def kind_test() -> None:
+    try:
+        kind_deploy()
+        e2e()
+    except subprocess.CalledProcessError:
+        kind_diagnostics()
+        raise
+    finally:
+        kind_down()
+
+
 def require_command(command: str) -> None:
     if shutil.which(command) is None:
         raise RuntimeError(f"Required command not found: {command}")
@@ -273,6 +379,11 @@ def main() -> int:
             "integration",
             "smoke",
             "persistence-check",
+            "kind-up",
+            "kind-deploy",
+            "e2e",
+            "kind-down",
+            "kind-test",
         ],
     )
     args = parser.parse_args()
@@ -294,6 +405,11 @@ def main() -> int:
         "integration": integration,
         "smoke": smoke,
         "persistence-check": persistence_check,
+        "kind-up": kind_up,
+        "kind-deploy": kind_deploy,
+        "e2e": e2e,
+        "kind-down": kind_down,
+        "kind-test": kind_test,
     }
 
     try:

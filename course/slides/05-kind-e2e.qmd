@@ -1,0 +1,45 @@
+---
+title: "Module 05 — Tester dans un cluster jetable"
+format:
+  revealjs:
+    slide-number: true
+---
+
+## Ce que Compose ne montre pas
+
+- qui redémarre un conteneur mort ?
+- quand un service est-il prêt à recevoir du trafic ?
+- que devient l'état quand une instance est remplacée ?
+
+## Kind
+
+Un cluster Kubernetes dans des conteneurs Docker : créé en une minute, détruit
+sans regret. Même point de départ sur chaque poste et dans la CI.
+
+## Les objets utilisés
+
+| Objet | Rôle ici |
+|---|---|
+| Deployment | les deux services sans état local |
+| StatefulSet + PVC | PostgreSQL et ses données |
+| Service | une adresse stable devant des pods éphémères |
+| Secret | le mot de passe, généré au déploiement |
+
+## Trois sondes, trois questions
+
+- `startupProbe` : a-t-il fini de démarrer ?
+- `readinessProbe` : peut-on lui envoyer du trafic ?
+- `livenessProbe` : faut-il le redémarrer ?
+
+## Une panne réelle
+
+Service `postgres` headless, pod remplacé, requêtes qui expirent.
+
+Le nom pointait vers l'IP du pod, et la JVM gardait l'ancienne.
+
+## Un test E2E utile
+
+- passe par la même porte qu'un client ;
+- provoque la panne au lieu de la supposer ;
+- attend la reprise avec une échéance, jamais avec un `sleep` fixe ;
+- laisse des journaux exploitables quand il échoue.

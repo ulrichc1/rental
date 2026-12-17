@@ -1,0 +1,62 @@
+---
+title: "TP 05 — Déployer et éprouver le système avec Kind"
+---
+
+## Objectif
+
+Déployer les deux services et PostgreSQL dans un cluster Kind, puis prouver leur
+comportement par des tests de bout en bout.
+
+| | |
+|---|---|
+| Point de départ | `checkpoint/04-persistence` |
+| Résultat attendu | `checkpoint/05-kind` |
+
+```bash
+git switch --create tp/05-kind checkpoint/04-persistence
+kind version
+```
+
+## Étape 1 — créer le cluster et déployer
+
+```bash
+python scripts/course.py kind-deploy
+kubectl --context kind-rental-e2e -n rental get pods,services,pvc
+```
+
+Pourquoi les images applicatives ont-elles `imagePullPolicy: Never` ?
+
+## Étape 2 — observer l'auto-réparation
+
+```bash
+kubectl --context kind-rental-e2e -n rental delete pod -l app=car-rental-service
+kubectl --context kind-rental-e2e -n rental get pods --watch
+```
+
+Qui a recréé le pod ? À quel moment reçoit-il du trafic ?
+
+## Étape 3 — lancer les tests E2E
+
+```bash
+python scripts/course.py e2e
+```
+
+Lisez `tests/e2e/test_kind.py` : quelles pannes sont provoquées ?
+
+## Étape 4 — reproduire une panne
+
+Ajoutez `clusterIP: None` au service `postgres`, supprimez le service puis
+redéployez, et relancez les tests. Expliquez l'échec avec les journaux Java,
+puis revenez en arrière.
+
+## Nettoyer
+
+```bash
+python scripts/course.py kind-down
+```
+
+## Critères d'acceptation
+
+- `kind-test` réussit depuis un poste sans cluster existant ;
+- le contrôle `End-to-end on Kind` réussit sur la pull request ;
+- aucun mot de passe n'est présent dans le dépôt.

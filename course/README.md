@@ -29,4 +29,6 @@ La sortie HTML est créée dans `course/_site/` et n'est pas versionnée.
 - `labs/tp03.qmd` : TP guidé du module 03 ;
 - `slides/04-persistence.qmd` : présentation du module 04 ;
 - `labs/tp04.qmd` : TP guidé du module 04 (PostgreSQL, migrations, volumes) ;
+- `slides/05-kind-e2e.qmd` : présentation du module 05 ;
+- `labs/tp05.qmd` : TP guidé du module 05 (Kind, manifestes, tests E2E) ;
 - `solutions/` : fiches de correction et commandes de validation.
