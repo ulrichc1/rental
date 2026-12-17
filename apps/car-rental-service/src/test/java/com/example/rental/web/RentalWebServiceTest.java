@@ -18,6 +18,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.example.rental.entity.Car;
+import com.example.rental.pricing.PricingClient;
+import com.example.rental.pricing.PricingServiceUnavailableException;
+import com.example.rental.pricing.Quote;
 import com.example.rental.service.RentalService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -33,6 +36,9 @@ class RentalWebServiceTest {
 
     @MockitoBean
     private RentalService rentalService;
+
+    @MockitoBean
+    private PricingClient pricingClient;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -103,6 +109,50 @@ class RentalWebServiceTest {
                 .andExpect(status().isNotFound());
 
         verify(rentalService, times(1)).getCarByPlate("INVALID");
+    }
+
+    // ============ GET /cars/{plateNumber}/quote ============
+
+    @Test
+    void testGetQuote_Success() throws Exception {
+        Car economyCar = new Car("ABC123", "Toyota", "economy");
+        Quote quote = new Quote("economy", 3, 40.0, 120.0, "EUR");
+        when(rentalService.getCarByPlate("ABC123")).thenReturn(Optional.of(economyCar));
+        when(pricingClient.createQuote("economy", 3)).thenReturn(quote);
+
+        mockMvc.perform(get("/cars/ABC123/quote")
+                .param("days", "3")
+                .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.category", equalTo("economy")))
+                .andExpect(jsonPath("$.daily_rate", equalTo(40.0)))
+                .andExpect(jsonPath("$.total", equalTo(120.0)))
+                .andExpect(jsonPath("$.currency", equalTo("EUR")));
+
+        verify(pricingClient, times(1)).createQuote("economy", 3);
+    }
+
+    @Test
+    void testGetQuote_RejectsInvalidDuration() throws Exception {
+        mockMvc.perform(get("/cars/ABC123/quote")
+                .param("days", "0")
+                .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(pricingClient);
+    }
+
+    @Test
+    void testGetQuote_WhenPricingServiceIsUnavailable() throws Exception {
+        Car economyCar = new Car("ABC123", "Toyota", "economy");
+        when(rentalService.getCarByPlate("ABC123")).thenReturn(Optional.of(economyCar));
+        when(pricingClient.createQuote("economy", 3))
+                .thenThrow(new PricingServiceUnavailableException("unavailable", null));
+
+        mockMvc.perform(get("/cars/ABC123/quote")
+                .param("days", "3")
+                .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isServiceUnavailable());
     }
 
     // ============ PUT /cars/{plateNumber}?rent=true ============

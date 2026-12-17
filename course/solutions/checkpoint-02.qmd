@@ -1,0 +1,63 @@
+---
+title: "Corrigé du checkpoint 02"
+subtitle: "Point de départ officiel du TP 03"
+toc: true
+number-sections: false
+---
+
+## Référence Git
+
+Le corrigé exécutable du checkpoint 02 se trouve dans le tag immuable :
+
+```text
+checkpoint/02-supply-chain
+```
+
+Chaque étudiant commence le TP 03 depuis ce tag, indépendamment de sa branche
+personnelle du TP 02 :
+
+```bash
+git fetch --tags
+git switch --create tp/03-inter-services checkpoint/02-supply-chain
+```
+
+## Contenu attendu
+
+Le corrigé comprend :
+
+- les actions GitHub et les images de base épinglées ;
+- Dependabot pour GitHub Actions et les deux Dockerfiles ;
+- la Dependency Review sur les pull requests ;
+- les SBOM SPDX produits avec Syft ;
+- la signature Cosign sans clé ;
+- les attestations de provenance et de SBOM ;
+- le scan Trivy appliqué au même digest ;
+- la politique locale `supply-chain-policy`.
+
+## Validation du point de départ
+
+```bash
+python scripts/course.py verify
+python scripts/course.py compose-up
+python scripts/course.py smoke
+python scripts/course.py compose-down
+```
+
+Les deux services répondent séparément. Le service Java ne contacte pas encore
+le service Python. Cette absence constitue précisément le point de départ du
+checkpoint 03.
+
+## Fichiers à relire
+
+- `.github/dependabot.yml` pour les mises à jour des références immuables ;
+- `.github/workflows/ci-dependencies.yml` pour le filtre de pull request ;
+- les jobs `supply-chain` des deux workflows applicatifs ;
+- `scripts/course.py` pour la politique locale ;
+- `docker-compose.yml` pour constater l'absence d'adresse du service Python
+  dans l'environnement Java.
+
+## Frontière du corrigé
+
+Le tag ne contient volontairement ni client HTTP Java, ni test d'intégration
+Compose, ni gestion de l'indisponibilité du service Python. Le TP 03 ajoute ces
+éléments sans modifier les garanties de supply chain acquises au checkpoint 02.

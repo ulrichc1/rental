@@ -30,3 +30,6 @@ htmlcov/
 
 # Quarto render output
 course/_site/
+
+# Local environment overrides
+.env

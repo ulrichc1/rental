@@ -1,8 +1,7 @@
 # Pricing Service
 
-Service Python/FastAPI autonome fournissant un calcul de tarif déterministe.
-Le service Java ne l'appelle pas encore : cette intégration sera réalisée dans
-un checkpoint ultérieur.
+Service Python/FastAPI fournissant un calcul de tarif déterministe. Le service
+Java l'appelle par HTTP dans le checkpoint 03.
 
 ## Installation locale
 

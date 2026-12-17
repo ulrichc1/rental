@@ -6,20 +6,22 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import time
-from urllib.error import URLError
+from http.client import HTTPException
+from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-
 
 ROOT = Path(__file__).resolve().parents[1]
 CAR_SERVICE = ROOT / "apps" / "car-rental-service"
 PRICING_SERVICE = ROOT / "apps" / "pricing-service"
 WORKFLOWS = ROOT / ".github" / "workflows"
+CAR_RENTAL_URL = os.environ.get("CAR_RENTAL_URL", "http://localhost:8080")
+PRICING_URL = os.environ.get("PRICING_URL", "http://localhost:8000")
 
 ACTION_SHA = re.compile(r"^[0-9a-f]{40}$")
 IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}(?:\s|$)")
@@ -42,6 +44,18 @@ def test_java() -> None:
 
 def test_python() -> None:
     run([sys.executable, "-m", "pytest"], cwd=PRICING_SERVICE)
+    run(
+        [
+            sys.executable,
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_course.py",
+        ]
+    )
 
 
 def test() -> None:
@@ -54,7 +68,8 @@ def lint_java() -> None:
 
 
 def lint_python() -> None:
-    run([sys.executable, "-m", "ruff", "check", "app", "tests"], cwd=PRICING_SERVICE)
+    targets = ["app", "tests", "../../scripts/course.py", "../../tests"]
+    run([sys.executable, "-m", "ruff", "check", *targets], cwd=PRICING_SERVICE)
     run(
         [sys.executable, "-m", "ruff", "format", "--check", "app", "tests"],
         cwd=PRICING_SERVICE,
@@ -91,7 +106,18 @@ def supply_chain_policy() -> None:
         ):
             if line.strip().upper().startswith("FROM ") and not IMAGE_DIGEST.search(line):
                 errors.append(
-                    f"{dockerfile.relative_to(ROOT)}:{line_number}: base image not pinned to a digest"
+                    f"{dockerfile.relative_to(ROOT)}:{line_number}: "
+                    "base image not pinned to a digest"
+                )
+
+    compose_file = ROOT / "docker-compose.yml"
+    if compose_file.exists():
+        for line_number, line in enumerate(
+            compose_file.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if line.strip().startswith("image:") and not IMAGE_DIGEST.search(line):
+                errors.append(
+                    f"{compose_file.relative_to(ROOT)}:{line_number}: image not pinned to a digest"
                 )
 
     if errors:
@@ -107,7 +133,7 @@ def verify() -> None:
 
 def compose_up() -> None:
     require_command("docker")
-    run(["docker", "compose", "up", "--build", "--detach"])
+    run(["docker", "compose", "up", "--build", "--detach", "--wait"])
 
 
 def compose_down() -> None:
@@ -125,7 +151,10 @@ def wait_for(url: str, *, timeout_seconds: int = 45) -> None:
                 if 200 <= response.status < 300:
                     print(f"OK {url}")
                     return
-        except (URLError, TimeoutError) as error:
+        # A process can accept a TCP connection just before its HTTP server is
+        # ready and reset that connection while it finishes starting. Treat
+        # every transport-level OS error as transient until the deadline.
+        except (OSError, HTTPException) as error:
             last_error = error
         time.sleep(1)
 
@@ -133,20 +162,70 @@ def wait_for(url: str, *, timeout_seconds: int = 45) -> None:
 
 
 def smoke() -> None:
-    wait_for("http://localhost:8080/health")
-    wait_for("http://localhost:8080/cars")
-    wait_for("http://localhost:8000/health")
-    request = Request(
-        "http://localhost:8000/quotes",
-        data=json.dumps({"category": "standard", "days": 2}).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urlopen(request, timeout=3) as response:
+    wait_for(f"{CAR_RENTAL_URL}/health")
+    wait_for(f"{CAR_RENTAL_URL}/cars")
+    wait_for(f"{PRICING_URL}/health")
+
+    with urlopen(f"{CAR_RENTAL_URL}/cars/ABC123/quote?days=3", timeout=5) as response:
         quote = json.load(response)
     if quote.get("total") != 120.0 or quote.get("currency") != "EUR":
-        raise RuntimeError(f"Unexpected pricing response: {quote}")
-    print("OK pricing quote")
+        raise RuntimeError(f"Unexpected inter-service response: {quote}")
+    print("OK Java to Python pricing call")
+
+
+def integration() -> None:
+    smoke()
+    run([sys.executable, "tests/integration/test_inter_service.py"])
+
+
+def degraded() -> None:
+    try:
+        urlopen(f"{CAR_RENTAL_URL}/cars/ABC123/quote?days=3", timeout=8)
+    except HTTPError as error:
+        if error.code == 503:
+            print("OK pricing failure mapped to HTTP 503")
+            return
+        raise RuntimeError(f"Expected HTTP 503, received HTTP {error.code}") from error
+    except URLError as error:
+        raise RuntimeError(f"Car rental service unavailable: {error}") from error
+    raise RuntimeError("Expected HTTP 503 while pricing-service is stopped")
+
+
+def compose_test() -> None:
+    require_command("docker")
+    try:
+        compose_up()
+        integration()
+        run(["docker", "compose", "stop", "pricing-service"])
+        degraded()
+    finally:
+        compose_down()
+
+
+def persistence_check() -> None:
+    """Rent a car, restart the Java container, and check the state survived."""
+    require_command("docker")
+    plate_url = f"{CAR_RENTAL_URL}/cars/XYZ789"
+    wait_for(f"{CAR_RENTAL_URL}/health")
+
+    def call(method: str, url: str, body: bytes | None = None) -> dict | str:
+        request = Request(
+            url, data=body, headers={"Content-Type": "application/json"}, method=method
+        )
+        with urlopen(request, timeout=5) as response:
+            raw = response.read().decode()
+        return json.loads(raw) if raw.startswith("{") else raw
+
+    call("PUT", f"{plate_url}?rent=true", b"{}")
+    try:
+        run(["docker", "compose", "restart", "car-rental-service"])
+        wait_for(f"{CAR_RENTAL_URL}/health")
+        car = call("GET", plate_url)
+        if not isinstance(car, dict) or car.get("rented") is not True:
+            raise RuntimeError(f"Rented state lost after restart: {car}")
+        print("OK rented state survived a restart of car-rental-service")
+    finally:
+        call("PUT", f"{plate_url}?rent=false", b"{}")
 
 
 def require_command(command: str) -> None:
@@ -189,7 +268,11 @@ def main() -> int:
             "verify",
             "compose-up",
             "compose-down",
+            "compose-test",
+            "degraded",
+            "integration",
             "smoke",
+            "persistence-check",
         ],
     )
     args = parser.parse_args()
@@ -206,7 +289,11 @@ def main() -> int:
         "verify": verify,
         "compose-up": compose_up,
         "compose-down": compose_down,
+        "compose-test": compose_test,
+        "degraded": degraded,
+        "integration": integration,
         "smoke": smoke,
+        "persistence-check": persistence_check,
     }
 
     try:

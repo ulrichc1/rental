@@ -1,0 +1,271 @@
+---
+title: "Checkpoint 03"
+subtitle: "Communication inter-services et tests d'intégration"
+author: "Rental DevOps — Master informatique"
+format:
+  revealjs:
+    theme: [default, ../theme.scss]
+    slide-number: c/t
+    transition: fade
+    background-transition: fade
+    width: 1280
+    height: 720
+    margin: 0.08
+    center: false
+    navigation-mode: linear
+    chalkboard: false
+    footer: "Rental DevOps · Communication inter-services"
+---
+
+## Objectifs du module
+
+À l'issue du TP, vous saurez :
+
+- définir un contrat HTTP entre deux services ;
+- configurer une adresse différente selon l'environnement ;
+- utiliser le DNS de Docker Compose ;
+- borner un appel distant avec des délais ;
+- distinguer tests unitaires, tests de client et tests d'intégration ;
+- exécuter le graphe de services dans la CI.
+
+## Situation au checkpoint 02
+
+```{mermaid}
+flowchart LR
+  U[Client] --> J[car-rental-service<br/>Java : 8080]
+  P[pricing-service<br/>Python : 8000]
+  J -. aucune communication .- P
+```
+
+Les deux images sont testées et vérifiables, mais chaque service fonctionne
+encore seul. Le checkpoint 03 introduit une dépendance d'exécution réelle.
+
+## Cible fonctionnelle
+
+```{mermaid}
+sequenceDiagram
+  participant U as Client
+  participant J as car-rental-service
+  participant P as pricing-service
+  U->>J: GET /cars/ABC123/quote?days=3
+  J->>P: POST /quotes<br/>{category: economy, days: 3}
+  P-->>J: 200 {total: 120.0, currency: EUR}
+  J-->>U: 200 devis
+```
+
+Le service Java reste l'entrée du système. Le service Python devient une
+dépendance interne chargée du calcul tarifaire.
+
+## Deux espaces réseau
+
+| Depuis | Adresse du service Python | Explication |
+|---|---|---|
+| machine hôte | `http://localhost:8000` | le port publié relie l'hôte au conteneur |
+| conteneur Java | `http://pricing-service:8000` | le DNS Compose résout le nom du service |
+
+Une adresse IP de conteneur peut changer après une recréation. Le nom de
+service reste stable dans le réseau Compose.
+
+## Contrat HTTP
+
+**Requête interne**
+
+```http
+POST /quotes
+Content-Type: application/json
+
+{"category":"economy","days":3}
+```
+
+**Réponse attendue**
+
+```json
+{"category":"economy","days":3,"daily_rate":40.0,"total":120.0,"currency":"EUR"}
+```
+
+Le contrat fixe la méthode, le chemin, les champs, leurs types et les codes de
+réponse. Une modification incompatible doit faire échouer un test.
+
+## Configuration selon l'environnement
+
+```properties
+pricing.service.base-url=${PRICING_SERVICE_URL:http://localhost:8000}
+pricing.service.connect-timeout=${PRICING_SERVICE_CONNECT_TIMEOUT:2s}
+pricing.service.read-timeout=${PRICING_SERVICE_READ_TIMEOUT:3s}
+```
+
+```yaml
+environment:
+  PRICING_SERVICE_URL: http://pricing-service:8000
+```
+
+Le code Java ne contient ni `localhost` ni un nom Compose. La configuration
+fournit l'adresse et les délais selon l'environnement.
+
+## Client HTTP Spring
+
+```java
+Quote quote = restClient.post()
+    .uri("/quotes")
+    .body(new QuoteRequest(category, days))
+    .retrieve()
+    .body(Quote.class);
+```
+
+`RestClient` fournit une API synchrone. Le client encapsule le transport et
+expose au domaine une opération `createQuote(category, days)`.
+
+Le contrôleur ne construit pas de requête HTTP et ne connaît pas l'adresse du
+service Python.
+
+## Pourquoi fixer des délais
+
+Sans délai de connexion ou de lecture, une requête peut immobiliser un thread
+pendant une durée indéterminée.
+
+| Délai | Phase bornée | Exemple d'échec |
+|---|---|---|
+| connexion | ouverture de la connexion TCP | service absent, DNS ou réseau en panne |
+| lecture | attente de la réponse | service trop lent ou bloqué |
+
+Un délai doit rester inférieur au budget de réponse de l'appelant. Les retries
+seront étudiés plus tard, car ils peuvent amplifier une panne.
+
+## Traduction des erreurs
+
+```text
+pricing-service indisponible
+          |
+          v
+RestClientException
+          |
+          v
+PricingServiceUnavailableException
+          |
+          v
+HTTP 503 Service Unavailable
+```
+
+Le service Java rend l'échec explicite. Il ne renvoie ni un faux tarif ni une
+erreur générique sans signification opérationnelle.
+
+## Démarrage et disponibilité
+
+`depends_on` impose un ordre de création. Il ne prouve pas à lui seul qu'un
+service accepte déjà des requêtes.
+
+```yaml
+depends_on:
+  pricing-service:
+    condition: service_healthy
+```
+
+Le `healthcheck` du service Python interroge `/health`. Compose démarre le
+service Java lorsque cette dépendance devient saine.
+
+## Trois niveaux de vérification {.smaller}
+
+| Niveau | Dépendance réelle | Défaut détecté |
+|---|---|---|
+| test du contrôleur Java | client simulé | routage, validation, code HTTP |
+| test de `PricingClient` | serveur HTTP simulé | JSON, méthode, chemin, mapping d'erreur |
+| test Compose | deux conteneurs | DNS, ports, configuration et contrat réel |
+
+Un test unitaire rapide localise un défaut. Le test Compose démontre que les
+pièces fonctionnent ensemble.
+
+## Test du client HTTP
+
+```java
+server.expect(requestTo("http://pricing-service:8000/quotes"))
+    .andExpect(method(POST))
+    .andExpect(content().json(
+        "{\"category\":\"economy\",\"days\":3}"))
+    .andRespond(withSuccess(response, APPLICATION_JSON));
+```
+
+`MockRestServiceServer` vérifie la requête produite par `RestClient` et fournit
+une réponse déterministe sans démarrer FastAPI.
+
+## Scénario d'intégration Compose
+
+```text
+1. docker compose up --build --detach --wait
+2. GET /cars/ABC123/quote?days=3 retourne 120 EUR
+3. docker compose stop pricing-service
+4. le même appel retourne HTTP 503
+5. docker compose down
+```
+
+Le premier contrôle valide le chemin nominal. Le second vérifie le comportement
+observable lorsque la dépendance disparaît.
+
+## Diagnostic d'un échec
+
+```bash
+docker compose ps
+docker compose logs car-rental-service pricing-service
+docker compose exec car-rental-service \
+  getent hosts pricing-service
+```
+
+Ordre de lecture conseillé :
+
+1. état et santé des conteneurs ;
+2. résolution du nom de service ;
+3. URL injectée dans le service Java ;
+4. requête et réponse visibles dans les journaux.
+
+## Intégration continue {.smaller}
+
+Le job `Inter-service integration` :
+
+- construit et démarre le graphe Compose ;
+- attend la santé du service Python ;
+- exécute les tests boîte noire ;
+- arrête volontairement `pricing-service` et attend un HTTP 503 ;
+- conserve les journaux Compose, même après un échec.
+
+Ce contrôle complète les jobs propres à chaque service. Il ne les remplace pas.
+
+## Commandes du dépôt
+
+```bash
+python scripts/course.py compose-up
+python scripts/course.py integration
+python scripts/course.py compose-test
+python scripts/course.py compose-down
+```
+
+`compose-test` orchestre le scénario complet et garantit l'arrêt des conteneurs
+dans un bloc `finally`. `verify` conserve les tests et linters rapides sans
+dépendre de Docker.
+
+## TP 03 : contrat de sortie {.smaller}
+
+La pull request doit démontrer :
+
+- un appel Java vers `POST /quotes` ;
+- une URL configurable et correcte dans Compose ;
+- des délais de connexion et de lecture ;
+- un HTTP 503 lorsque le service Python est indisponible ;
+- des tests du client et un test Compose dans la CI ;
+- des journaux exploitables en cas d'échec.
+
+## Limites du checkpoint
+
+- les voitures restent stockées en mémoire ;
+- aucun identifiant de corrélation ne traverse encore les services ;
+- aucun retry, circuit breaker ou métrique distribuée ;
+- aucun déploiement Kubernetes ;
+- aucun test E2E dans un environnement de test distant.
+
+Le checkpoint 04 pourra introduire la persistance et les volumes avant le
+déploiement local sur Kubernetes.
+
+## Références
+
+- Spring Framework, `RestClient` et tests des clients HTTP
+- Docker Docs, réseau Compose et découverte par nom de service
+- Docker Docs, ordre de démarrage, `healthcheck` et `service_healthy`
+- RFC 9110, codes HTTP `503 Service Unavailable`

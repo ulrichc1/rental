@@ -1,0 +1,243 @@
+---
+title: "TP 03 — faire communiquer les services"
+subtitle: "Durée indicative : 4 heures"
+toc: true
+toc-depth: 3
+number-sections: false
+---
+
+## Situation
+
+Au checkpoint 02, les deux images sont construites et accompagnées de preuves,
+mais les services restent indépendants. Le service Java doit désormais demander
+un tarif au service Python et exposer ce résultat au client.
+
+Vous partez du corrigé officiel `checkpoint/02-supply-chain`. Le tag
+`checkpoint/03-inter-services` servira de corrigé après validation du TP.
+
+## Parcours Git du TP
+
+| Rôle | Référence Git |
+|---|---|
+| Point de départ | `checkpoint/02-supply-chain` |
+| Branche de travail | `tp/03-inter-services` |
+| Résultat de référence | `checkpoint/03-inter-services` |
+
+Ne continuez pas depuis votre branche personnelle du TP 02. Elle reste une
+archive de votre travail, tandis que le tag fournit à toute la promotion le
+même état de départ.
+
+## Livrables
+
+Votre pull request doit fournir :
+
+- un contrat de devis explicite entre Java et Python ;
+- un client HTTP Java dont l'adresse et les délais sont configurables ;
+- une configuration Compose fondée sur le nom du service ;
+- un code HTTP 503 lorsque le service de tarification est indisponible ;
+- des tests du client HTTP et du contrôleur ;
+- un test d'intégration Compose exécuté dans GitHub Actions ;
+- les journaux Compose comme artefact de diagnostic.
+
+## 0. Préparer la branche — 15 min
+
+```bash
+git fetch --tags
+git switch --create tp/03-inter-services checkpoint/02-supply-chain
+python scripts/course.py verify
+python scripts/course.py compose-up
+python scripts/course.py smoke
+python scripts/course.py compose-down
+```
+
+À ce stade, `smoke` teste chaque API séparément. Notez qu'aucune requête ne
+traverse encore la frontière Java vers Python.
+
+## 1. Définir le contrat — 25 min
+
+Le service Java exposera :
+
+```http
+GET /cars/{plateNumber}/quote?days={n}
+```
+
+Il appellera le contrat FastAPI existant :
+
+```http
+POST /quotes
+Content-Type: application/json
+
+{"category":"economy","days":3}
+```
+
+Ajoutez une catégorie `economy`, `standard` ou `premium` à chaque voiture.
+Définissez côté Java des types pour la requête et la réponse. Le JSON Python
+utilise le champ `daily_rate` : configurez explicitement son mapping vers le
+nom Java retenu.
+
+Avant de coder, complétez un tableau avec les réponses attendues : voiture
+connue, voiture inconnue, durée nulle et service Python indisponible.
+
+## 2. Isoler le client HTTP — 45 min
+
+Utilisez le `RestClient` synchrone de Spring. Créez une classe `PricingClient`
+qui reçoit un `RestClient` configuré et expose une méthode :
+
+```java
+Quote createQuote(String category, int days)
+```
+
+Le client doit envoyer `POST /quotes`, sérialiser la requête et désérialiser la
+réponse. Le contrôleur ne doit connaître ni l'URL du service Python ni les
+détails du transport HTTP.
+
+Ajoutez dans `application.properties` :
+
+```properties
+pricing.service.base-url=${PRICING_SERVICE_URL:http://localhost:8000}
+pricing.service.connect-timeout=${PRICING_SERVICE_CONNECT_TIMEOUT:2s}
+pricing.service.read-timeout=${PRICING_SERVICE_READ_TIMEOUT:3s}
+```
+
+Construisez la fabrique de requêtes avec ces deux délais. Expliquez dans votre
+compte rendu la phase bornée par chacun d'eux.
+
+## 3. Exposer le devis — 30 min
+
+Ajoutez `GET /cars/{plateNumber}/quote?days={n}` au contrôleur Java.
+
+Comportement attendu :
+
+| Situation | Réponse Java |
+|---|---|
+| voiture connue et durée positive | `200` avec le devis Python |
+| voiture inconnue | `404` |
+| durée inférieure à un jour | `400` |
+| échec réseau ou HTTP du service Python | `503` |
+
+Traduisez les erreurs du client HTTP en une exception métier annotée avec
+`@ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)`. Ne retournez pas un tarif par
+défaut, car le client ne pourrait pas distinguer une estimation d'un calcul
+réel.
+
+## 4. Configurer le réseau Compose — 30 min
+
+Dans le conteneur Java, `localhost` désigne le conteneur Java lui-même. Injectez
+donc l'adresse suivante :
+
+```yaml
+PRICING_SERVICE_URL: http://pricing-service:8000
+```
+
+Le nom `pricing-service` correspond à la clé du service dans
+`docker-compose.yml`. Ajoutez un `healthcheck` au service Python, puis déclarez
+la dépendance Java avec `condition: service_healthy`.
+
+Vérifiez la configuration :
+
+```bash
+docker compose config
+docker compose up --build --detach --wait
+docker compose ps
+```
+
+N'ajoutez ni adresse IP fixe ni `container_name`. Compose fournit déjà la
+résolution DNS nécessaire.
+
+## 5. Tester le client et le contrôleur — 45 min
+
+Testez `PricingClient` avec `MockRestServiceServer` :
+
+- vérifiez la méthode, l'URL et le JSON envoyés ;
+- fournissez une réponse JSON réaliste et vérifiez le mapping ;
+- simulez un HTTP 503 et vérifiez l'exception métier.
+
+Dans le test MVC du contrôleur, simulez `PricingClient` et couvrez au minimum le
+succès, la durée invalide et l'indisponibilité du service Python.
+
+Exécutez :
+
+```bash
+python scripts/course.py test-java
+python scripts/course.py lint-java
+```
+
+## 6. Écrire le test d'intégration — 35 min
+
+Créez `tests/integration/test_inter_service.py` avec la bibliothèque standard
+Python. Le test s'exécute contre les conteneurs déjà démarrés et vérifie :
+
+1. `ABC123` pendant trois jours retourne `economy`, `120.0` et `EUR` ;
+2. une voiture inconnue retourne `404` ;
+3. une durée nulle retourne `400`.
+
+Faites évoluer `scripts/course.py` :
+
+- `integration` attend les deux services puis lance les tests boîte noire ;
+- `degraded` attend un HTTP 503 lorsque `pricing-service` est arrêté ;
+- `compose-test` démarre le graphe, exécute les deux scénarios et arrête les
+  conteneurs dans un bloc `finally`.
+
+## 7. Ajouter le contrôle CI — 35 min
+
+Créez `.github/workflows/ci-integration.yml`. Le job doit :
+
+1. démarrer Compose avec `--build --detach --wait` ;
+2. lancer `python scripts/course.py integration` ;
+3. arrêter uniquement `pricing-service` ;
+4. lancer `python scripts/course.py degraded` ;
+5. capturer `docker compose logs --no-color` même après un échec ;
+6. téléverser les journaux, puis exécuter `docker compose down` avec
+   `if: always()`.
+
+Épinglez chaque action tierce par SHA complet afin de conserver la politique du
+checkpoint 02.
+
+## 8. Diagnostiquer une rupture — 20 min
+
+Provoquez successivement une URL erronée et un nom de champ JSON incorrect.
+Pour chaque panne, relevez :
+
+- le premier test qui échoue ;
+- le code HTTP observé ;
+- la ligne de journal utile ;
+- la couche responsable : réseau, transport ou contrat.
+
+Commandes utiles :
+
+```bash
+docker compose ps
+docker compose logs car-rental-service pricing-service
+docker compose exec car-rental-service getent hosts pricing-service
+```
+
+Restaurez ensuite le contrat et rejouez `python scripts/course.py compose-test`.
+
+## Critères d'acceptation
+
+| Critère | Points |
+|---|---:|
+| Contrat et types de données explicites | 3 |
+| Client HTTP configurable avec délais | 3 |
+| DNS Compose et attente de santé | 3 |
+| Mapping d'erreur vers HTTP 503 | 3 |
+| Tests Java du client et du contrôleur | 3 |
+| Test Compose nominal et dégradé dans la CI | 3 |
+| Journaux conservés et diagnostic argumenté | 2 |
+
+Validation locale :
+
+```bash
+python scripts/course.py verify
+python scripts/course.py compose-test
+```
+
+Validation distante : les contrôles existants restent verts et le nouveau job
+`Inter-service integration` réussit.
+
+## Pour aller plus loin
+
+1. Ajoutez un identifiant de corrélation propagé entre les deux services.
+2. Mesurez la durée de l'appel au service Python.
+3. Simulez une réponse lente et vérifiez le délai de lecture.
+4. Comparez le test avec un serveur simulé à un test fondé sur WireMock.

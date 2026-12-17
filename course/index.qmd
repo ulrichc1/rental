@@ -22,3 +22,22 @@ Résultat attendu : `checkpoint/01-ci`
 Point de départ : `checkpoint/01-ci`
 
 Résultat attendu : `checkpoint/02-supply-chain`
+
+## Module 03 — communication inter-services
+
+- [Présentation : relier les services et vérifier le contrat](slides/03-inter-services.qmd)
+- [TP 03 : faire communiquer les services](labs/tp03.qmd)
+- [Corrigé du checkpoint 02 : point de départ](solutions/checkpoint-02.qmd)
+- [Corrigé du checkpoint 03](solutions/checkpoint-03.qmd)
+
+Point de départ : `checkpoint/02-supply-chain`
+
+Résultat attendu : `checkpoint/03-inter-services`
+
+## Module 04 — persistance et migrations
+
+- [Présentation : faire survivre l'état](slides/04-persistence.qmd)
+- [TP 04 : persister l'état et migrer le schéma](labs/tp04.qmd)
+
+Point de départ : `checkpoint/03-inter-services`  
+Résultat attendu : `checkpoint/04-persistence`

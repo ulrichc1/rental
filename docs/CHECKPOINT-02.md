@@ -71,3 +71,9 @@ Après intégration sur `main` :
 
 Le checkpoint suivant peut donc se concentrer sur l'intégration des services,
 avant d'utiliser ces preuves lors des déploiements Kubernetes.
+
+## Corrigé et passage au checkpoint 03
+
+Le tag `checkpoint/02-supply-chain` constitue le corrigé exécutable et le point
+de départ commun du TP 03. La fiche `course/solutions/checkpoint-02.qmd` résume
+les preuves attendues et la procédure de création de la branche étudiante.

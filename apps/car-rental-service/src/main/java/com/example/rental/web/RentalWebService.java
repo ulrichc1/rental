@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.example.rental.entity.Car;
+import com.example.rental.pricing.PricingClient;
+import com.example.rental.pricing.Quote;
 import com.example.rental.service.RentalService;
 
 /**
@@ -25,8 +27,14 @@ import com.example.rental.service.RentalService;
 @RequestMapping("/cars")
 public class RentalWebService {
 
+    private final RentalService rentalService;
+    private final PricingClient pricingClient;
+
     @Autowired
-    private RentalService rentalService;
+    public RentalWebService(RentalService rentalService, PricingClient pricingClient) {
+        this.rentalService = rentalService;
+        this.pricingClient = pricingClient;
+    }
 
     @GetMapping
     public ResponseEntity<List<Car>> getAllCars() {
@@ -40,6 +48,20 @@ public class RentalWebService {
             return ResponseEntity.ok(car.get());
         }
         return ResponseEntity.notFound().build();
+    }
+
+    @GetMapping("/{plateNumber}/quote")
+    public ResponseEntity<Quote> getQuote(
+            @PathVariable String plateNumber,
+            @RequestParam int days) {
+        if (days < 1) {
+            return ResponseEntity.badRequest().build();
+        }
+
+        return rentalService.getCarByPlate(plateNumber)
+                .map(car -> ResponseEntity.ok(
+                        pricingClient.createQuote(car.getCategory(), days)))
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @PutMapping("/{plateNumber}")

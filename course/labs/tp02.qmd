@@ -3,7 +3,7 @@ title: "TP 02 — produire et vérifier les preuves d'une image"
 subtitle: "Durée indicative : 4 heures"
 toc: true
 toc-depth: 3
-number-sections: true
+number-sections: false
 ---
 
 ## Situation
@@ -87,6 +87,26 @@ FROM python:3.12-slim@sha256:<digest>
 Ajoutez Dependabot pour les écosystèmes `github-actions` et `docker`. Les mises
 à jour doivent arriver dans des pull requests ordinaires.
 
+Procédez par étapes :
+
+1. utilisez `rg "uses:|FROM " .github apps` pour inventorier les références ;
+2. pour une action, retrouvez le commit correspondant à la version dans le
+   dépôt officiel de l'action, puis remplacez le tag après `@` par son SHA
+   complet ;
+3. pour une image, récupérez-la avec `docker pull`, puis relevez sa référence
+   `RepoDigests` avec `docker image inspect` ; conservez le tag lisible et
+   ajoutez le digest après `@` ;
+4. créez `.github/dependabot.yml` avec `version: 2`, une entrée
+   `github-actions` à la racine et une entrée `docker` pour chacun des deux
+   répertoires contenant un Dockerfile. Choisissez une fréquence hebdomadaire ;
+5. relancez `python scripts/course.py supply-chain-policy`.
+
+Le digest récupéré peut désigner un index multi-plateforme ou le manifeste
+d'une plateforme précise : ne recopiez pas une valeur trouvée dans un article
+ou un autre dépôt. Vérifiez également que les pull requests de Dependabot
+conservent le commentaire de version des actions et mettent à jour ensemble le
+tag et le digest des images.
+
 ## 3. Contrôler la politique en local — 25 min
 
 Ajoutez `supply-chain-policy` dans `scripts/course.py`. La commande parcourt les
@@ -107,13 +127,38 @@ Dans les paramètres de sécurité du dépôt, activez le graphe de dépendances
 les alertes de vulnérabilités. Ajoutez ensuite un workflow `Dependency review`
 limité aux pull requests. Configurez le seuil d'échec sur `high`.
 
-Expliquez pourquoi ce contrôle examine le changement de dépendances tandis que
-Trivy examine le contenu final de l'image.
+Une **Dependency Review** est un filtre préventif de **Shift-Left Security** :
+elle déplace le contrôle au moment de la pull request, avant que le changement
+soit fusionné. L'action compare le graphe de dépendances de la branche cible à
+celui de la branche proposée. Elle indique les dépendances ajoutées, mises à
+jour ou supprimées, recherche les vulnérabilités connues et peut appliquer une
+politique de sévérité, de portée ou de licence. Avec
+`fail-on-severity: high`, le job échoue si la pull request introduit une
+vulnérabilité de niveau `high` ou `critical` ; si ce contrôle est requis, la
+fusion est alors bloquée.
+
+Créez un workflow dans `.github/workflows/`, déclenché par `pull_request`, avec
+`contents: read`. Après le checkout, appelez
+`actions/dependency-review-action` en lui passant le seuil demandé. Ouvrez une
+pull request pour vérifier que le résumé du job décrit bien le delta de
+dépendances.
+
+Expliquez enfin pourquoi ce contrôle porte sur le **changement déclaré par la
+pull request**, tandis que Trivy inspecte le **contenu réellement présent dans
+l'image finale**, y compris ses paquets système.
 
 ## 5. Produire un SBOM — 35 min
 
 Après publication d'une image, exécutez Syft via `anchore/sbom-action` sur la
 référence `image@digest`.
+
+**Syft** est un outil open source d'Anchore qui catalogue les composants d'une
+image, d'un système de fichiers ou d'une archive. Il reconnaît notamment les
+paquets du système et les bibliothèques Java ou Python, puis produit un SBOM
+dans un format standard tel que SPDX ou CycloneDX. Ici,
+`anchore/sbom-action` installe et exécute Syft dans le workflow : donnez-lui
+l'image publiée par digest afin que l'inventaire décrive exactement le
+livrable signé et déployable.
 
 Contraintes :
 
@@ -121,6 +166,20 @@ Contraintes :
 - fichier distinct pour Java et Python ;
 - artefact conservé sept jours ;
 - le digest provient directement de la sortie Buildx.
+
+Syft n'est pas la seule méthode possible :
+
+- la CLI `syft` peut scanner localement une image, un registre, un répertoire
+  ou une archive ;
+- BuildKit/Buildx peut produire et attacher un SBOM pendant le build avec
+  `--sbom=true` ou `--attest type=sbom` ;
+- Trivy peut également exporter un inventaire SPDX ou CycloneDX ;
+- des plugins propres à un écosystème, par exemple CycloneDX pour Gradle ou
+  Python, décrivent les dépendances du projet avant la construction de l'image.
+
+Ces méthodes n'observent pas toujours le même périmètre. Pour ce TP, le scan de
+l'image finale avec Syft est retenu afin d'inclure à la fois les dépendances
+applicatives et les paquets du système réellement embarqués.
 
 Téléchargez un SBOM et retrouvez un paquet système puis une bibliothèque
 applicative.
@@ -162,6 +221,26 @@ Exécutez ensuite Trivy sur ce même digest. Une utilisation de `latest` à cett
 - le dépôt et le commit présents dans la provenance ;
 - deux composants trouvés dans le SBOM ;
 - le lien vers le rapport Trivy.
+
+Repères pour retrouver ces informations :
+
+- **digest** : ouvrez le job de build Docker et la sortie de
+  `docker/build-push-action`. La valeur est aussi transmise par la sortie
+  `digest` du job et apparaît sur la page du paquet GHCR ;
+- **identité Cosign** : consultez la sortie de l'étape de vérification. Vous
+  pouvez relancer `cosign verify` avec `--output json` pour examiner le
+  certificat ; l'identité attendue désigne le dépôt, le fichier de workflow et
+  la référence `refs/heads/main` ;
+- **dépôt et commit de provenance** : exécutez `gh attestation verify` avec
+  `--format json`, puis inspectez le sujet et le prédicat. Les métadonnées de
+  l'exécution GitHub Actions donnent également le SHA source ;
+- **composants du SBOM** : dans l'exécution du workflow, téléchargez l'artefact
+  `java-sbom.spdx.json` ou `python-sbom.spdx.json`, puis cherchez le tableau
+  `packages` et les champs `name` et `versionInfo` ;
+- **rapport Trivy** : ouvrez l'onglet **Security**, puis **Code scanning** et
+  filtrez les alertes par outil ou par catégorie `trivy-car-rental` ou
+  `trivy-pricing`. Le détail du job contient aussi le lien produit lors de
+  l'envoi du fichier SARIF.
 
 ## Critères d'acceptation
 

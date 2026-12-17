@@ -1,0 +1,80 @@
+---
+title: "Corrigé du checkpoint 03"
+subtitle: "Communication Java vers Python"
+toc: true
+number-sections: false
+---
+
+## Référence Git
+
+Après validation et fusion, le corrigé sera publié sous le tag :
+
+```text
+checkpoint/03-inter-services
+```
+
+La branche de préparation de l'enseignant est
+`codex/checkpoint-03-inter-service`.
+
+## Architecture obtenue
+
+Le client appelle `GET /cars/{plate}/quote?days={n}` sur le service Java. Le
+contrôleur retrouve la catégorie du véhicule, puis `PricingClient` envoie
+`POST /quotes` au service Python. Le devis Python traverse ensuite le service
+Java sans recalcul local.
+
+Dans Compose, l'adresse injectée est
+`http://pricing-service:8000`. En exécution Java locale, la valeur par défaut
+reste `http://localhost:8000`.
+
+## Éléments de la correction
+
+- `Car` porte une catégorie de tarification ;
+- `PricingClient` encapsule `RestClient` ;
+- la configuration définit l'URL et les délais de connexion et de lecture ;
+- le contrôleur expose l'endpoint de devis ;
+- une erreur distante devient un HTTP 503 ;
+- le service Python possède un `healthcheck` Compose ;
+- le service Java attend `service_healthy` ;
+- les tests Java vérifient le contrat sortant ;
+- les tests boîte noire vérifient le graphe réel ;
+- le workflow d'intégration conserve les journaux Compose.
+
+## Commandes de validation
+
+```bash
+python scripts/course.py verify
+python scripts/course.py compose-test
+```
+
+Pour vérifier séparément le mode dégradé :
+
+```bash
+python scripts/course.py compose-up
+docker compose stop pricing-service
+python scripts/course.py degraded
+python scripts/course.py compose-down
+```
+
+## Résultats attendus
+
+```text
+GET /cars/ABC123/quote?days=3
+HTTP 200
+total = 120.0
+currency = EUR
+```
+
+Après l'arrêt de `pricing-service`, le même appel doit retourner
+`503 Service Unavailable` dans le délai configuré.
+
+## Points de vigilance
+
+- le nom DNS est la clé Compose `pricing-service`, sans port publié côté hôte ;
+- le JSON utilise `daily_rate`, alors que le composant Java peut utiliser
+  `dailyRate` ;
+- `depends_on` doit attendre une santé réelle, pas seulement un processus
+  démarré ;
+- le nettoyage Compose et la capture des journaux utilisent `if: always()` en
+  CI ;
+- toutes les nouvelles actions GitHub restent épinglées par SHA.

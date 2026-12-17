@@ -1,11 +1,39 @@
 services:
+  postgres:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_DB: rental
+      POSTGRES_USER: rental
+      # Development default only: override it with a .env file (see .env.example).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rental-dev-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rental -d rental"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - rental-network
+
   car-rental-service:
     build:
       context: ./apps/car-rental-service
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${CAR_RENTAL_PORT:-8080}:8080"
     environment:
       SPRING_APPLICATION_NAME: car-rental-service
+      PRICING_SERVICE_URL: http://pricing-service:8000
+      PRICING_SERVICE_CONNECT_TIMEOUT: 2s
+      PRICING_SERVICE_READ_TIMEOUT: 3s
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/rental
+      SPRING_DATASOURCE_USERNAME: rental
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-rental-dev-only}
+    depends_on:
+      pricing-service:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
     networks:
       - rental-network
 
@@ -13,9 +41,24 @@ services:
     build:
       context: ./apps/pricing-service
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${PRICING_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://localhost:8000/health', timeout=2)
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
     networks:
       - rental-network
+
+volumes:
+  postgres-data:
 
 networks:
   rental-network:
